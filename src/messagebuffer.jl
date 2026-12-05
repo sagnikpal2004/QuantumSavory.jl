@@ -1,14 +1,48 @@
+"""
+$TYPEDEF
+
+A a buffer for classical messages. Usually a part of a [`Register`](@ref) structure.
+
+See also: [`channel`](@ref), [`messagebuffer`](@ref)
+"""
 struct MessageBuffer{T}
     sim::Simulation
     net # TODO ::RegisterNet -- this can not be typed due to circular dependency, see https://github.com/JuliaLang/julia/issues/269
     node::Int
     buffer::Vector{NamedTuple{(:src,:tag), Tuple{Union{Nothing, Int},T}}}
-    waiters::IdDict{Resource,Resource}
-    no_wait::Ref{Int} # keeps track of the situation when something is pushed in the buffer and no waiters are present. In that case, when the waiters are available after it they would get locked while the code that was supposed to unlock them has already run. So, we keep track the number of times this happens and put no lock on the waiters in this situation.
+    buffer_ids::Vector{Int128}
+    buffer_depth_by_id::Dict{Int128, Int}
+    buffer_ids_by_head::Dict{TagElementTypes, Vector{Int128}}
+    # `tag_waiter` is edge-triggered: it wakes tasks that are already blocked in
+    # `wait`/`onchange`.
+    tag_waiter::ChangeNotifier
+    # `no_wait` counts arrivals that happened while nobody was waiting. This
+    # preserves the long-standing MessageBuffer contract that a later
+    # `wait`/`onchange` must wake immediately once per already-buffered arrival.
+    no_wait::Ref{Int}
 end
 
 function peektags(mb::MessageBuffer)
     [b.tag for b in mb.buffer]
+end
+
+function _index_messagebuffer_id!(mb::MessageBuffer, id::Int128, tag::Tag)
+    head = _tag_index_head(tag)
+    isnothing(head) || push!(get!(Vector{Int128}, mb.buffer_ids_by_head, head), id)
+    return nothing
+end
+
+function _unindex_messagebuffer_id!(mb::MessageBuffer, id::Int128, tag::Tag)
+    head = _tag_index_head(tag)
+    if !isnothing(head)
+        ids = get(mb.buffer_ids_by_head, head, nothing)
+        if !isnothing(ids)
+            i = findfirst(==(id), ids)
+            isnothing(i) || deleteat!(ids, i)
+            isempty(ids) && delete!(mb.buffer_ids_by_head, head)
+        end
+    end
+    return nothing
 end
 
 struct ChannelForwarder
@@ -21,7 +55,16 @@ function Base.put!(cf::ChannelForwarder, tag)
     tag = convert(Tag, tag)
     # shortest path calculated by Graphs.a_star
     nexthop = first(Graphs.a_star(cf.net.graph, cf.src, cf.dst))
-    @debug "ChannelForwarder: Forwarding message from node $(nexthop.src) to node $(nexthop.dst) | message=$(tag)| end destination=$(cf.dst)"
+    @debug(
+        "Forwarded a network message",
+        _group=LOG_GROUPS.network,
+        event=:message_forwarded,
+        simulation_log_context(get_time_tracker(cf.net))...,
+        component=:ChannelForwarder,
+        src_node=nexthop.src,
+        dst_node=nexthop.dst,
+        message_type=_message_type(tag),
+    )
     put!(channel(cf.net, cf.src=>nexthop.dst; permit_forward=false), tag_types.Forward(tag, cf.dst))
 end
 
@@ -29,6 +72,7 @@ function Base.put!(mb::MessageBuffer, tag)
     put_and_unlock_waiters(mb, nothing, convert(Tag,tag))
     nothing
 end
+Base.put!(mb::MessageBuffer, args...) = put!(mb, Tag(args...))
 
 tag!(::MessageBuffer, args...) = throw(ArgumentError("MessageBuffer does not support `tag!`. Use `put!(::MessageBuffer, Tag(...))` instead."))
 
@@ -48,7 +92,16 @@ Importantly, it also unlocks all processes waiting on the message buffer.
         tag = _tag::Tag
         @cases tag begin
             Forward(innertag, enddestination) => begin # inefficient -- it recalculates the a_star at each hop TODO provide some caching mechanism
-                @debug "MessageBuffer @$(mb.node) at t=$(now(mb.sim)): Forwarding message to node $(enddestination) | message=`$(tag)`"
+                @debug(
+                    "Forwarded a network message",
+                    _group=LOG_GROUPS.network,
+                    event=:message_forwarded,
+                    simulation_log_context(mb.sim)...,
+                    component=:MessageBuffer,
+                    src_node=mb.node,
+                    dst_node=enddestination,
+                    message_type=_message_type(innertag),
+                )
                 put!(channel(mb.net, mb.node=>enddestination; permit_forward=true), innertag)
             end
             _ => begin
@@ -59,40 +112,105 @@ Importantly, it also unlocks all processes waiting on the message buffer.
 end
 
 function put_and_unlock_waiters(mb::MessageBuffer, src, tag)
-    @debug "MessageBuffer @$(mb.node) at t=$(now(mb.sim)): Receiving from source $(src) | message=`$(tag)`"
-    length(mb.waiters) == 0 && @debug "MessageBuffer @$(mb.node) received a message from $(src), but there is no one waiting on that message buffer. The message was `$(tag)`."
-    if length(mb.waiters) == 0
-        mb.no_wait[] += 1
-    end
+    @debug(
+        "Received a network message",
+        _group=LOG_GROUPS.network,
+        event=:message_received,
+        simulation_log_context(mb.sim)...,
+        component=:MessageBuffer,
+        src_node=src,
+        dst_node=mb.node,
+        message_type=_message_type(tag),
+    )
+    nwaiters = nbwaiters(mb.tag_waiter)
+    nwaiters == 0 && @debug(
+        "A network message arrived without a waiter",
+        _group=LOG_GROUPS.network,
+        event=:message_arrived_without_waiter,
+        simulation_log_context(mb.sim)...,
+        component=:MessageBuffer,
+        src_node=src,
+        dst_node=mb.node,
+        message_type=_message_type(tag),
+    )
+    id = guid()
     push!(mb.buffer, (;src,tag));
-    for waiter in keys(mb.waiters)
-        unlock(waiter)
+    push!(mb.buffer_ids, id)
+    mb.buffer_depth_by_id[id] = length(mb.buffer)
+    _index_messagebuffer_id!(mb, id, tag)
+    if nwaiters == 0
+        # Keep one queued wakeup per arrival when no task is actively blocked on
+        # the notifier. Protocol code often queries the buffer first and only
+        # then calls `onchange`, so a pure edge-triggered notifier would miss
+        # already-buffered work and can deadlock those protocols.
+        mb.no_wait[] += 1
+    else
+        unlock(mb.tag_waiter)
     end
 end
 
 function MessageBuffer(net, node::Int, qs::Vector{NamedTuple{(:src,:channel), Tuple{Int, DelayQueue{T}}}}) where {T}
     sim = get_time_tracker(net)
-    signal = IdDict{Resource,Resource}()
-    no_wait = Ref{Int}(0)
-    mb = MessageBuffer{T}(sim, net, node, Tuple{Int,T}[], signal, no_wait)
+    mb = MessageBuffer{T}(
+        sim, net, node,
+        NamedTuple{(:src,:tag), Tuple{Union{Nothing, Int},T}}[],
+        Int128[],
+        Dict{Int128, Int}(),
+        Dict{TagElementTypes, Vector{Int128}}(),
+        ChangeNotifier(sim),
+        Ref(0)
+    )
     for (;src, channel) in qs
         @process take_loop_mb(sim, channel, src, mb)
     end
     mb
 end
 
-@resumable function wait_process(sim, mb)
-    if mb.no_wait[] != 0 # This happens only in the specific case when something is put in the buffer before there any waiters.
-        mb.no_wait[] -= 1
-        return
-    end
-    waitresource = Resource(sim)
-    lock(waitresource)
-    mb.waiters[waitresource] = waitresource
-    @yield lock(waitresource)
-    pop!(mb.waiters, waitresource)
+# A process that finishes as soon as it is scheduled, used to resume a waiter
+# without blocking when a queued arrival is already available.
+@resumable function _resume_immediately(sim)
+    return nothing
 end
 
 function Base.wait(mb::MessageBuffer)
-    @process wait_process(mb.sim, mb)
+    Base.depwarn("wait(::MessageBuffer) is deprecated, use onchange(::MessageBuffer) instead", :wait)
+    return onchange(mb)
+end
+
+"""
+    onchange
+
+Return a `@yield`-able object for waiting for tag changes in a
+[`Register`](@ref) or arrivals in a [`MessageBuffer`](@ref).
+
+The call takes effect before returning: it registers a wait for the next change
+or consumes one queued buffer notification.
+
+Registers report future changes only.
+
+Message buffers also save one notification per
+arrival when no wait is registered. Each saved notification completes one later
+wait.
+
+A change wakes all registered waiters. Waking does not consume or reserve a tag,
+and several changes can occur before a waiter resumes. Query before waiting and
+again after waking, or use [`query_wait`](@ref) or [`querydelete_wait!`](@ref).
+"""
+function onchange end
+
+function onchange(mb::MessageBuffer)
+    if mb.no_wait[] != 0
+        mb.no_wait[] -= 1
+        return @process _resume_immediately(mb.sim)
+    end
+    return lock(mb.tag_waiter)
+end
+
+function onchange(mb::MessageBuffer, ::Type{Any})
+    onchange(mb)
+end
+
+function onchange(mb::MessageBuffer, ::Type{Tag})
+    # For now, this behaves the same as the basic version
+    onchange(mb)
 end

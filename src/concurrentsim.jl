@@ -1,8 +1,4 @@
-export @simlog, nongreedymultilock, spinlock, get_time_tracker
-
-macro simlog(env, msg) # this should be part of @process or @resumable and just convert @info and company
-    return :(@info(@sprintf("t=%.4f @ %05d : %s", now($(esc(env))), active_process($(esc(env))).bev.id, $(esc(msg)))))
-end
+export nongreedymultilock, spinlock, get_time_tracker
 
 @resumable function nongreedymultilock(env::Environment, resources)
     while true
@@ -48,6 +44,9 @@ function get_time_tracker(r::Register)
 end
 function get_time_tracker(r::RegRef)
     get_time_tracker(r.reg)
+end
+function get_time_tracker(mb::MessageBuffer)
+    mb.sim
 end
 
 ##

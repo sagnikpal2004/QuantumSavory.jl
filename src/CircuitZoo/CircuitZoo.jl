@@ -6,7 +6,7 @@ using DocStringExtensions
 export EntanglementSwap, LocalEntanglementSwap,
     Purify2to1, Purify2to1Node, Purify3to1, Purify3to1Node,
     PurifyStringent, PurifyStringentNode, PurifyExpedient, PurifyExpedientNode,
-    SDDecode, SDEncode
+    SDDecode, SDEncode, Fusion
 
 abstract type AbstractCircuit end
 
@@ -23,10 +23,10 @@ function (::EntanglementSwap)(localL, remoteL, localR, remoteR)
     apply!((localL, localR), CNOT)
     xmeas = project_traceout!(localL, σˣ)
     zmeas = project_traceout!(localR, σᶻ)
-    if xmeas==2
+    if xmeas == -1
         apply!(remoteL, Z)
     end
-    if zmeas==2
+    if zmeas == -1
         apply!(remoteR, X)
     end
     xmeas, zmeas
@@ -75,7 +75,7 @@ julia> Purify2to1(:X)(a[1], b[1], a[2], b[2])
 true
 
 julia> observable((a[1], b[1]), projector(bell))
-1.0 + 0.0im
+1.0
 ```
 
 However, an error might have occurred on the initial state. If the error is detectable,
@@ -93,7 +93,7 @@ julia> Purify2to1(:X)(a[1], b[1], a[2], b[2])
 false
 
 julia> a
-Register with 2 slots: [ Qubit | Qubit ]
+Register  with 2 slots: [ Qubit | Qubit ]
   Slots:
     nothing
     nothing
@@ -115,7 +115,7 @@ julia> Purify2to1(:X)(a[1], b[1], a[2], b[2])
 true
 
 julia> observable((a[1], b[1]), projector(bell))
-0.0 + 0.0im
+0.0
 ```
 
 See also: [`Purify2to1Node`](@ref), [`Purify3to1`](@ref), [`PurifyExpedient`](@ref), [`PurifyStringent`](@ref)
@@ -155,8 +155,7 @@ function (circuit::Purify2to1)(purifiedL,purifiedR,sacrificedL,sacrificedR)
     measb = project_traceout!(sacrificedR, basis)
     success = measa == measb
     if !success
-        traceout!(purifiedL)
-        traceout!(purifiedR)
+        traceout!(purifiedL, purifiedR)
     end
     success
 end
@@ -177,7 +176,7 @@ This is only "half" of the full purification circuit - the local gates to be app
 a network node. For a complete purification circuit, you need to apply this circuit to
 the remote node as well. Alternatively, you can use the complete `Purifiy2to1`](@ref) circuit.
 
-This circuit returns the measurements result (as an integer index among the possible basis states).
+This circuit returns the Pauli measurement eigenvalue, `1` or `-1`.
 
 ```jldoctest
 julia> a = Register(2)
@@ -244,16 +243,14 @@ If no error was detected, the circuit returns `true`.
 The sacrificial qubits are removed from the register.
 
 ```jldoctest
-julia> a = Register(2)
-       b = Register(2)
-       c = Register(2)
+julia> a = Register(3)
+       b = Register(3)
        bell = (Z₁⊗Z₁+Z₂⊗Z₂)/√2
-       initialize!(a[1:2], bell)
-       initialize!(b[1:2], bell)
-       initialize!(c[1:2], bell);
+       initialize!((a[1], b[1]), bell)
+       initialize!((a[2], b[2]), bell)
+       initialize!((a[3], b[3]), bell);
 
-
-julia> Purify3to1(:Z, :Y)(a[1], a[2], b[1], c[1], b[2], c[2])
+julia> Purify3to1(:Z, :Y)(a[1], b[1], a[2], a[3], b[2], b[3])
 true
 ```
 """
@@ -302,8 +299,7 @@ function (circuit::Purify3to1)(purifiedL, purifiedR, sacrificedL1, sacrificedL2,
     success2 = measa2 == measb2
 
     if !(success1 && success2)
-        traceout!(purifiedL)
-        traceout!(purifiedR)
+        traceout!(purifiedL, purifiedR)
     end
     (success1 && success2)
 end
@@ -328,15 +324,14 @@ This circuit is the same as the Purifiy3to1 one but it works on individual qubit
 This algorithm is detailed in [keisuke2009doubleselection](@cite)
 
 ```jldoctest
-julia> a = Register(2)
-       b = Register(2)
-       c = Register(2)
+julia> a = Register(3)
+       b = Register(3)
        bell = (Z₁⊗Z₁+Z₂⊗Z₂)/√2
-       initialize!(a[1:2], bell)
-       initialize!(b[1:2], bell)
-       initialize!(c[1:2], bell);
+       initialize!((a[1], b[1]), bell)
+       initialize!((a[2], b[2]), bell)
+       initialize!((a[3], b[3]), bell);
 
-julia> Purify3to1Node(:Z, :Y)(a[1], b[1], c[1]) == Purify3to1Node(:Z, :Y)(a[2], b[2], c[2])
+julia> Purify3to1Node(:Z, :Y)(a[1], a[2], a[3]) == Purify3to1Node(:Z, :Y)(b[1], b[2], b[3])
 true
 ```
 """
@@ -382,7 +377,7 @@ end
 function coin(basis, pair::Array, parity=0) # TODO rename to coincidence and remove the parity argument (it does not seem to be used)
     measa = project_traceout!(pair[1], basis)
     measb = project_traceout!(pair[2], basis)
-    success = (measa ⊻ measb == parity)
+    success = measa * measb == (-1)^parity
     success
 end
 
@@ -935,7 +930,43 @@ function (circuit::SDDecode)(rrefA, rrefB)
     apply!(rrefA, H)
     b1 = project_traceout!(rrefA, Z)
     b2 = project_traceout!(rrefB, Z)
-    return b1-1, b2-1
+    return Int(b1 == -1), Int(b2 == -1)
+end
+
+"""
+$TYPEDEF
+
+Fields:
+
+$FIELDS
+
+Performs the type-I fusion operation between two registers. The registers are assumed to be in the same fridge.
+"""
+struct Fusion <: AbstractCircuit
+end
+
+inputqubits(circuit::Fusion) = 4
+
+function (circuit::Fusion)(regA, regB, communication_slot, storage_slot)
+    if !isassigned(regA[storage_slot])
+        initialize!(regA[storage_slot], X1)
+    end
+    if !isassigned(regB[storage_slot])
+        initialize!(regB[storage_slot], X1)
+    end
+
+    apply!((regA[storage_slot], regA[communication_slot]), CPHASE)
+    apply!((regB[storage_slot], regB[communication_slot]), CPHASE)
+
+    mA = project_traceout!(regA[communication_slot], X)
+    mB = project_traceout!(regB[communication_slot], X)
+
+    if mA == -1
+        apply!(regB[storage_slot], Z)
+    end
+    if mB == -1
+        apply!(regA[storage_slot], Z)
+    end
 end
 
 end # module
