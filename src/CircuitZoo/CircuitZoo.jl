@@ -892,16 +892,8 @@ end
 inputqubits(circuit::PurifyDEJMPS) = 4
 
 function (circuit::PurifyDEJMPS)(purifiedL, purifiedR, sacrificedL, sacrificedR)
-    apply!(purifiedL, RotXGate(π/2))
-    apply!(sacrificedL, RotXGate(π/2))
-    apply!(purifiedR, RotXGate(-π/2))
-    apply!(sacrificedR, RotXGate(-π/2))
-
-    apply!((purifiedL, sacrificedL), CNOT)
-    apply!((purifiedR, sacrificedR), CNOT)
-
-    measa = project_traceout!(sacrificedL, σᶻ)
-    measb = project_traceout!(sacrificedR, σᶻ)
+    measa = PurifyDEJMPSNodeL()(purifiedL, sacrificedL)
+    measb = PurifyDEJMPSNodeR()(purifiedR, sacrificedR)
     success = measa == measb
     if !success
         traceout!(purifiedL)
