@@ -978,55 +978,6 @@ function (circuit::PurifyDEJMPSNodeR)(purifiedR, sacrificedR)
     return project_traceout!(sacrificedR, σᶻ)
 end
 
-# """
-# $TYPEDEF
-
-# A purification circuit implementing the DEJMPS scheme, which sacrifices an 
-# entangled Bell pair to purify another one.
-
-# This is only one "half" of the full purification circuit - the local gates to
-# be applied on the network node. For a complete purification circuit, you need
-# to apply the [`PurifyDEJMPSNode`](@ref) circuit to the remote node as well.
-# Alternatively, you can use the complete [`PurifyDEJMPS`](@ref) circuit.
-
-# The circuit is parameterized by a `side` symbol which determines whether it is 
-# the left or right half. Use the symbol `:L` to specify the left half and `:R` 
-# to specify the right half of the circuit.
-# This circuit returns the measurement result (as an integer index among the 
-# possible Z-basis states)
-
-# ```jldoctest
-# julia> a = Register(2)
-#        b = Register(2)
-#        bell = (Z₁⊗Z₁+Z₂⊗Z₂)/√2
-#        initialize!((a[1], b[1]), bell)
-#        initialize!((a[2], b[2]), bell);
-
-# julia> PurifyDEJMPSNode(:L)(a[1], a[2])
-# julia> PurifyDEJMPSNode(:R)(a[1], a[2])
-# ```
-# """
-# struct PurifyDEJMPSNode <: AbstractCircuit
-#     side::Symbol
-#     function PurifyDEJMPSNode(side)
-#         @assert side ∈ (:L, :R) "PurifyDEJMPSNode must be initialized with either :L for the left or :R for the right half of the circuit."
-#         new(side)
-#     end
-# end
-
-# inputqubits(circuit::PurifyDEJMPSNode) = 2
-
-# function (circuit::PurifyDEJMPSNode)(purified, sacrificed)
-#     x = circuit.side == :L ? 1 : -1
-#     apply!(purified, RotXGate(x*π/2))
-#     apply!(sacrificed, RotXGate(x*π/2))
-
-#     apply!((purified, sacrificed), CNOT)
-
-#     return project_traceout!(sacrificed, σᶻ)
-# end
-
-
 """
 $TYPEDEF
 
