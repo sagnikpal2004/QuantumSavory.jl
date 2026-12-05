@@ -3,6 +3,7 @@ module Switches
 using QuantumSavory
 using QuantumSavory.ProtocolZoo
 using QuantumSavory.ProtocolZoo: EntanglementCounterpart, AbstractProtocol
+import QuantumSavory.ProtocolZoo: protocol_catalog_metadata
 using Graphs: nv, edges, complete_graph, neighbors, adjacency_matrix
 using GraphsMatching: maximum_weight_matching
 using Combinatorics: combinations
@@ -128,6 +129,8 @@ end
 """
 $TYPEDEF
 
+This protocol connects pairs of clients through a discrete-time switch controller.
+
 A switch "controller", running on a given node, checking for connection requests
 from neighboring clients, and attempting to serve them by attempting direct raw entanglement
 with the clients and then mediating swaps to connect two clients together.
@@ -140,7 +143,7 @@ By default we use the `QuantumSavory.ProtocolZoo.Switches.promponas_bruteforce_c
 
 $TYPEDFIELDS
 """
-@kwdef struct SimpleSwitchDiscreteProt{AA} <: AbstractProtocol where {AA}
+@kwdef struct SimpleSwitchDiscreteProt <: AbstractProtocol
     """time-and-schedule-tracking instance from `ConcurrentSim`"""
     sim::Simulation # TODO check that
     """a network graph of registers"""
@@ -156,23 +159,34 @@ $TYPEDFIELDS
     """how many rounds of this protocol to run (`-1` for infinite)"""
     rounds::Int = -1
     """the algorithm to use for memory slot assignment, defaulting to `promponas_bruteforce_choice`"""
-    assignment_algorithm::AA = promponas_bruteforce_choice
-    backlog::SymMatrix{Matrix{Int}}
-    function SimpleSwitchDiscreteProt(sim, net, switchnode, clientnodes, success_probs, ticktock, rounds, assignment_algorithm, backlog)
+    assignment_algorithm::Function = promponas_bruteforce_choice
+    """internal backlog bookkeeping; the storage type is not part of the public API and may change in future versions"""
+    _backlog::SymMatrix{Matrix{Int}} = SymMatrix(zeros(
+        Int,
+        length(clientnodes),
+        length(clientnodes),
+    ))
+    function SimpleSwitchDiscreteProt(sim, net::RegisterNet, switchnode, clientnodes, success_probs, ticktock, rounds, assignment_algorithm, _backlog)
         length(unique(clientnodes)) == length(clientnodes) || throw(ArgumentError("In the preparation of `SimpleSwitchDiscreteProt` switch protocol, the requested `clientnodes` must be unique!"))
         all(in(neighbors(net, switchnode)), clientnodes) || throw(ArgumentError("In the preparation of `SimpleSwitchDiscreteProt` switch protocol, the requested `clientnodes` must be directly connected to the `switchnode`!"))
         0 < ticktock || throw(ArgumentError("In the preparation of `SimpleSwitchDiscreteProt` switch protocol, the requested protocol period `ticktock` must be positive!"))
         0 < rounds || rounds == -1 || throw(ArgumentError("In the preparation of `SimpleSwitchDiscreteProt` switch protocol, the requested number of rounds `rounds` must be positive or `-1` for infinite!"))
         length(clientnodes) == length(success_probs) || throw(ArgumentError("In the preparation of `SimpleSwitchDiscreteProt` switch protocol, the requested `success_probs` must have the same length as `clientnodes`!"))
         all(0 .<= success_probs .<= 1) || throw(ArgumentError("In the preparation of `SimpleSwitchDiscreteProt` switch protocol, the requested `success_probs` must be in the range [0,1]!"))
-        new{typeof(assignment_algorithm)}(sim, net, switchnode, clientnodes, success_probs, ticktock, rounds, assignment_algorithm, backlog)
+        new(sim, net, switchnode, clientnodes, success_probs, ticktock, rounds, assignment_algorithm, _backlog)
     end
 end
 
+protocol_catalog_metadata(::Type{SimpleSwitchDiscreteProt}) = (
+    attachment = :node,
+    attachment_fields = (node=:switchnode,),
+    required_fields = (:clientnodes, :success_probs),
+)
+
 function SimpleSwitchDiscreteProt(sim, net, switchnode, clientnodes, success_probs; kwrags...)
     n = length(clientnodes)
-    backlog = SymMatrix(zeros(Int, n, n))
-    SimpleSwitchDiscreteProt(;sim, net, switchnode, clientnodes=collect(clientnodes), success_probs=collect(success_probs), backlog, kwrags...)
+    _backlog = SymMatrix(zeros(Int, n, n))
+    SimpleSwitchDiscreteProt(;sim, net, switchnode, clientnodes=collect(clientnodes), success_probs=collect(success_probs), _backlog, kwrags...)
 end
 SimpleSwitchDiscreteProt(net, switchnode, clientnodes, success_probs; kwrags...) = SimpleSwitchDiscreteProt(get_time_tracker(net), net, switchnode, clientnodes, success_probs; kwrags...)
 
@@ -182,7 +196,7 @@ SimpleSwitchDiscreteProt(net, switchnode, clientnodes, success_probs; kwrags...)
     net = prot.net
     clientnodes = prot.clientnodes
     switchnode = prot.switchnode
-    backlog = prot.backlog
+    _backlog = prot._backlog
     n = length(clientnodes)
     m = nsubsystems(net[switchnode])
     reverseclientindex = Dict{Int,Int}(c=>i for (i,c) in enumerate(clientnodes))
@@ -198,13 +212,28 @@ SimpleSwitchDiscreteProt(net, switchnode, clientnodes, success_probs; kwrags...)
         _switch_read_backlog(prot, reverseclientindex)
 
         # pick a set of client nodes to which to assign local memory slots
-        assignment = prot.assignment_algorithm(m,n,backlog,prot.success_probs)
+        assignment = prot.assignment_algorithm(m,n,_backlog,prot.success_probs)
         if isnothing(assignment)
-            @debug "Switch $switchnode found no useful memory slot assignments"
+            @debug(
+                "Memory assignment unavailable",
+                _group=LOG_GROUPS.protocol,
+                event=:memory_assignment_unavailable,
+                protocol_log_context(prot)...,
+                round=round,
+            )
             @yield timeout(prot.sim, prot.ticktock) # TODO this is a pretty arbitrary value # TODO timeouts should work on prot and on net
             continue
         end
-        @debug "Switch $switchnode assigns memory slots to clients $([prot.clientnodes[a] for a in assignment])"
+        assigned_clients = Tuple(prot.clientnodes[a] for a in assignment)
+        @debug(
+            "Assigned switch memory slots",
+            _group=LOG_GROUPS.protocol,
+            event=:memory_slots_assigned,
+            protocol_log_context(prot)...,
+            round=round,
+            slots=Tuple(eachindex(assignment)),
+            client_nodes=assigned_clients,
+        )
 
         # run entangler
         _switch_entangler(prot, assignment)
@@ -238,16 +267,33 @@ QuantumSavory.get_time_tracker(deleter::_SwitchSynchronizedDelete) = get_time_tr
     while true
         @yield timeout(prot.sim, prot.ticktock)
         while true
-            res = query(prot.net[prot.switchnode], EntanglementCounterpart, in(prot.clientnodes), ❓)
+            res = query(prot.net[prot.switchnode], EntanglementCounterpart, in(prot.clientnodes), ❓, ❓)
             isnothing(res) && break
             switchslot = res.slot.idx
             clientnode = res.tag[2]
             clientslot = res.tag[3]
-            @debug "Switch $(prot.switchnode).$(switchslot) deletes unused entanglement with client $(clientnode).$(clientslot)"
-            traceout!(res.slot, prot.net[clientnode][clientslot])
+            @debug(
+                "Deleted unused entanglement",
+                _group=LOG_GROUPS.protocol,
+                event=:unused_entanglement_deleted,
+                protocol_log_context(deleter)...,
+                switch_slot=switchslot,
+                dst_node=clientnode,
+                client_slot=clientslot,
+                pair_id=res.tag[4],
+            )
+            clientres = query(prot.net[clientnode][clientslot], EntanglementCounterpart, prot.switchnode, switchslot, res.tag[4])
+            # We expect `clientres` to not be nothing because the client should not have destroyed entanglement
+            # that has been promised for use by the switch -- but just so we are a bit more resilient to misbehaving clients
+            # let's guard against such an eventuality and double check that the client has not lost the qubit
+            if isnothing(clientres)
+                traceout!(res.slot)
+                untag!(res.slot, res.id)
+                continue
+            end
+            traceout!(res.slot, clientres.slot)
             untag!(res.slot, res.id)
-            res = query(prot.net[clientnode][clientslot], EntanglementCounterpart, prot.switchnode, switchslot)
-            untag!(prot.net[clientnode][clientslot], res.id)
+            untag!(clientres.slot, clientres.id)
         end
     end
 end
@@ -263,7 +309,7 @@ function _switch_read_backlog(prot, reverseclientindex)
         tag = switchrequest.tag
         i = reverseclientindex[tag[2]]
         j = reverseclientindex[tag[3]]
-        prot.backlog[i,j] += 1
+        prot._backlog[i,j] += 1
     end
 end
 
@@ -292,18 +338,29 @@ and return the best match given the current backlog of requests.
 """
 function _switch_successful_entanglements_best_match(prot, reverseclientindex)
     switch = prot.net[prot.switchnode]
-    successes = queryall(switch, EntanglementCounterpart, in(prot.clientnodes), ❓)
+    successes = queryall(switch, EntanglementCounterpart, in(prot.clientnodes), ❓, ❓)
     entangled_clients = [r.tag[2] for r in successes]
     if isempty(entangled_clients)
-        @debug "Switch $(prot.switchnode) failed to entangle with any clients"
+        @debug(
+            "Failed to entangle with clients",
+            _group=LOG_GROUPS.protocol,
+            event=:client_entanglement_failed,
+            protocol_log_context(prot)...,
+        )
         return nothing
     end
     # get the maximum match for the actually connected nodes
     ne = length(entangled_clients)
     entangled_clients_revindex = [reverseclientindex[k] for k in entangled_clients]
-    @debug "Switch $(prot.switchnode) successfully entangled with clients $entangled_clients" # (indexed as $entangled_clients_revindex)"
+    @debug(
+        "Entangled switch clients",
+        _group=LOG_GROUPS.protocol,
+        event=:clients_entangled,
+        protocol_log_context(prot)...,
+        client_nodes=Tuple(entangled_clients),
+    )
 
-    (;weight, mate) = match_entangled_pattern(prot.backlog, entangled_clients_revindex, complete_graph(ne), zeros(Int, ne, ne))
+    (;weight, mate) = match_entangled_pattern(prot._backlog, entangled_clients_revindex, complete_graph(ne), zeros(Int, ne, ne))
 
     isempty(mate) && return nothing
     return mate
@@ -313,18 +370,37 @@ end
 Assuming the pairs in `match` are entangled,
 perform swaps to connect them and decrement the backlog counter.
 """
+@resumable function _switch_run_accounted_swap(sim, prot, i, j)
+    swapper = SwapperProt( # TODO be more careful about how much simulated time this takes
+        sim=sim, net=prot.net, node=prot.switchnode,
+        nodeL=prot.clientnodes[i], nodeH=prot.clientnodes[j],
+        rounds=1
+    )
+    proc = @process swapper()
+    @yield proc
+    # TODO it is possible that an external event has
+    # destroyed i and j, in which case this proc
+    # will hang and potentially restart in the next
+    # round of the switch, messing up other processes started
+    # in that round.
+    prot._backlog[i,j] -= 1
+end
+
 function _switch_run_swaps(prot, match)
-    @debug "Switch $(prot.switchnode) performs swaps for client pairs $([(prot.clientnodes[i], prot.clientnodes[j]) for (i,j) in match])"
+    client_pairs = Tuple((prot.clientnodes[i], prot.clientnodes[j]) for (i,j) in match)
+    @debug(
+        "Scheduled client swaps",
+        _group=LOG_GROUPS.protocol,
+        event=:swaps_scheduled,
+        protocol_log_context(prot)...,
+        client_nodes=client_pairs,
+    )
     for (i,j) in match
-        swapper = SwapperProt( # TODO be more careful about how much simulated time this takes
-            sim=prot.sim, net=prot.net, node=prot.switchnode,
-            nodeL=prot.clientnodes[i], nodeH=prot.clientnodes[j],
-            rounds=1
-        )
-        prot.backlog[i,j] -= 1
-        @process swapper()
+        @process _switch_run_accounted_swap(prot.sim, prot, i, j)
     end
 end
+
+_switch_run_swaps(::SimpleSwitchDiscreteProt, ::Nothing) = nothing # A fix just for JET -- this should not be necessary, but after all the mangling done by @resumable, the compiler can not figure out that the branch in which match is Nothing can not happen.
 
 
 """
@@ -334,7 +410,7 @@ Notify a switch that you request to be entangled with another node.
 
 $TYPEDFIELDS
 """
-@kwdef struct SwitchRequest
+@kwdef struct SwitchRequest <: AbstractTag
     "the id of the node making the request"
     requester::Int
     "the id of the remote node to which we want to be entangled"
