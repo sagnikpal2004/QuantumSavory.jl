@@ -1,4 +1,6 @@
 """
+$TYPEDEF
+
 Quantum channel for transmitting quantum states from one register to another.
 
 Delay and background noise processes are supported.
@@ -37,7 +39,7 @@ Putting Alice's qubit in the channel at 0.0
 Taking the qubit from alice at 10.0
 
 julia> regA
-Register with 1 slots: [ Qubit ]
+Register  with 1 slots: [ Qubit ]
   Slots:
     nothing
 ```

@@ -1,3 +1,5 @@
+const QueryOnRegResult = NamedTuple{(:slot, :id, :tag, :time), Tuple{RegRef, Int128, Tag, Float64}}
+
 struct QueryError <: Exception
     msg
     f
@@ -20,6 +22,7 @@ function tag!(ref::RegRef, tag)
     id = guid()
     push!(ref.reg.guids, id)
     ref.reg.tag_info[id] = (;tag, slot=ref.idx, time=now(get_time_tracker(ref)))
+    _index_register_tag_id!(ref.reg, ref.idx, id, tag)
     unlock(ref.reg.tag_waiter[])
     return id
 end
@@ -33,6 +36,9 @@ end
 Remove the tag with the given id from a [`RegRef`](@ref) or a [`Register`](@ref).
 
 To remove a tag based on a query, use [`querydelete!`](@ref) instead.
+In asynchronous protocols, do not keep a query result across a yield and later
+call `untag!` with the old id. Another process may already have consumed that
+tag. Re-query under the relevant locks or use a consuming query helper.
 
 See also: [`querydelete!`](@ref), [`query`](@ref), [`tag!`](@ref)
 """
@@ -41,6 +47,7 @@ function untag!(ref::RegOrRegRef, id::Integer)
     i = findfirst(==(id), reg.guids)
     isnothing(i) ? throw(QueryError("Attempted to delete a nonexistent tag id", untag!, id)) : deleteat!(reg.guids, i) # TODO make sure there is a clear error message
     to_be_deleted = reg.tag_info[id]
+    _unindex_register_tag_id!(reg, to_be_deleted.slot, id, to_be_deleted.tag)
     delete!(reg.tag_info, id)
     unlock(reg.tag_waiter[])
     return to_be_deleted
@@ -55,13 +62,19 @@ struct Wildcard end
 
 const QueryTypes = Union{Function,Wildcard,TagElementTypes}
 
-"""A wildcard instance for use with the tag querying functionality.
+"""
+    W
+
+A wildcard instance for use with the tag querying functionality.
 
 See also: [`query`](@ref), [`tag!`](@ref), [`❓`](@ref)"""
 const W = Wildcard()
 
 
-"""A wildcard instance for use with the tag querying functionality.
+"""
+    ❓
+
+A wildcard instance for use with the tag querying functionality.
 
 This emoji can be inputted with the `\\:question:` emoji shortcut,
 or you can simply use the ASCII alternative [`W`](@ref).
@@ -69,28 +82,78 @@ or you can simply use the ASCII alternative [`W`](@ref).
 See also: [`query`](@ref), [`tag!`](@ref), [`W`](@ref)"""
 const ❓ = W
 
+function _index_register_tag_id!(reg::Register, slot::Int, id::Int128, tag::Tag)
+    push!(reg.tag_ids_by_slot[slot], id)
+    head = _tag_index_head(tag)
+    isnothing(head) || push!(get!(Vector{Int128}, reg.tag_ids_by_head, head), id)
+    return nothing
+end
+
+function _unindex_register_tag_id!(reg::Register, slot::Int, id::Int128, tag::Tag)
+    slot_ids = reg.tag_ids_by_slot[slot]
+    slot_i = findfirst(==(id), slot_ids)
+    isnothing(slot_i) || deleteat!(slot_ids, slot_i)
+
+    head = _tag_index_head(tag)
+    if !isnothing(head)
+        head_ids = get(reg.tag_ids_by_head, head, nothing)
+        if !isnothing(head_ids)
+            head_i = findfirst(==(id), head_ids)
+            isnothing(head_i) || deleteat!(head_ids, head_i)
+            isempty(head_ids) && delete!(reg.tag_ids_by_head, head)
+        end
+    end
+    return nothing
+end
+
+function _query_candidate_ids(reg::Register, ref::Union{Nothing,RegRef}, firstarg)
+    slot_ids = isnothing(ref) ? nothing : reg.tag_ids_by_slot[ref.idx]
+    head = _query_index_head(firstarg)
+    head_ids = isnothing(head) ? nothing : get(reg.tag_ids_by_head, head, EMPTY_TAG_ID_VECTOR)
+    if isnothing(slot_ids)
+        return isnothing(head_ids) ? reg.guids : head_ids
+    elseif isnothing(head_ids)
+        return slot_ids
+    else
+        return length(slot_ids) <= length(head_ids) ? slot_ids : head_ids
+    end
+end
+
+function _query_candidate_ids(reg::Register, ref::Union{Nothing,RegRef}, query::Tag)
+    slot_ids = isnothing(ref) ? nothing : reg.tag_ids_by_slot[ref.idx]
+    head = _tag_index_head(query)
+    head_ids = isnothing(head) ? nothing : get(reg.tag_ids_by_head, head, EMPTY_TAG_ID_VECTOR)
+    if isnothing(slot_ids)
+        return isnothing(head_ids) ? reg.guids : head_ids
+    elseif isnothing(head_ids)
+        return slot_ids
+    else
+        return length(slot_ids) <= length(head_ids) ? slot_ids : head_ids
+    end
+end
+
 
 """
 $TYPEDSIGNATURES
 
 A query function that returns all slots of a register that have a given tag, with support for predicates and wildcards.
 
-```jldoctest; filter = r"id = (\\d*), "
+```jldoctest; filter = [r"id = (\\d*), ", r"slot = (\\d*)"]
 julia> r = Register(10);
        tag!(r[1], :symbol, 2, 3);
        tag!(r[2], :symbol, 4, 5);
 
 julia> queryall(r, :symbol, ❓, ❓)
-2-element Vector{@NamedTuple{slot::RegRef, id::Int128, tag::Tag}}:
- (slot = Slot 2, id = 2, tag = SymbolIntInt(:symbol, 4, 5)::Tag)
- (slot = Slot 1, id = 1, tag = SymbolIntInt(:symbol, 2, 3)::Tag)
+2-element Vector{@NamedTuple{slot::RegRef, id::Int128, tag::Tag, time::Float64}}:
+ (slot = 15531193455478883312.2, id = 16, tag = SymbolIntInt(:symbol, 4, 5)::Tag, time = 0.0)
+ (slot = 15531193455478883312.1, id = 15, tag = SymbolIntInt(:symbol, 2, 3)::Tag, time = 0.0)
 
 julia> queryall(r, :symbol, ❓, >(4))
-1-element Vector{@NamedTuple{slot::RegRef, id::Int128, tag::Tag}}:
- (slot = Slot 2, id = 2, tag = SymbolIntInt(:symbol, 4, 5)::Tag)
+1-element Vector{@NamedTuple{slot::RegRef, id::Int128, tag::Tag, time::Float64}}:
+ (slot = 15531193455478883312.2, id = 16, tag = SymbolIntInt(:symbol, 4, 5)::Tag, time = 0.0)
 
 julia> queryall(r, :symbol, ❓, >(5))
-@NamedTuple{slot::RegRef, id::Int128, tag::Tag}[]
+@NamedTuple{slot::RegRef, id::Int128, tag::Tag, time::Float64}[]
 ```
 """
 queryall(reg::RegOrRegRef, queryargs::Vararg{QueryTypes,N}; filo=true, kwargs...) where {N} = _query(reg, Val{true}(), Val{filo}(), queryargs...; kwargs...)
@@ -110,14 +173,14 @@ whether the given slot is locked or whether it contains a quantum state.
 The keyword argument `filo` can be used to specify whether the search should be done in a FIFO or FILO order,
 defaulting to `filo=true` (i.e. a stack-like behavior).
 
-```jldoctest; filter = r"id = (\\d*), "
+```jldoctest; filter = [r"id = (\\d*), ", r"slot = (\\d*)"]
 julia> r = Register(10);
        tag!(r[1], :symbol, 2, 3);
        tag!(r[2], :symbol, 4, 5);
 
 
 julia> query(r, :symbol, 4, 5)
-(slot = Slot 2, id = 4, tag = SymbolIntInt(:symbol, 4, 5)::Tag)
+(slot = 1043859625813851568.2, id = 4, tag = SymbolIntInt(:symbol, 4, 5)::Tag, time = 0.0)
 
 julia> lock(r[1]);
 
@@ -125,7 +188,7 @@ julia> query(r, :symbol, 4, 5; locked=false) |> isnothing
 false
 
 julia> query(r, :symbol, ❓, 3)
-(slot = Slot 1, id = 3, tag = SymbolIntInt(:symbol, 2, 3)::Tag)
+(slot = 1043859625813851568.1, id = 3, tag = SymbolIntInt(:symbol, 2, 3)::Tag, time = 0.0)
 
 julia> query(r, :symbol, ❓, 3; assigned=true) |> isnothing
 true
@@ -142,25 +205,25 @@ julia> query(r, Int, 4, >(7)) |> isnothing
 true
 
 julia> query(r, Int, 4, <(7))
-(slot = Slot 5, id = 5, tag = TypeIntInt(Int64, 4, 5)::Tag)
+(slot = 1043859625813851568.5, id = 5, tag = TypeIntInt(Int64, 4, 5)::Tag, time = 0.0)
 ```
 
 A [`query`](@ref) can be on on a single slot of a register:
 
-```jldoctest; filter = r"id = (\\d*), "
+```jldoctest; filter = [r"id = (\\d*), ", r"slot = (\\d*)"]
 julia> r = Register(5);
 
 julia> tag!(r[2], :symbol, 2, 3);
 
 julia> query(r[2], :symbol, 2, 3)
-(slot = Slot 2, id = 6, tag = SymbolIntInt(:symbol, 2, 3)::Tag)
+(slot = 2589040728030450388.2, id = 14, tag = SymbolIntInt(:symbol, 2, 3)::Tag, time = 0.0)
 
 julia> query(r[3], :symbol, 2, 3) === nothing
 true
 
 julia> queryall(r[2], :symbol, 2, 3)
-1-element Vector{@NamedTuple{slot::RegRef, id::Int128, tag::Tag}}:
- (slot = Slot 2, id = 6, tag = SymbolIntInt(:symbol, 2, 3)::Tag)
+1-element Vector{@NamedTuple{slot::RegRef, id::Int128, tag::Tag, time::Float64}}:
+ (slot = 2589040728030450388.2, id = 14, tag = SymbolIntInt(:symbol, 2, 3)::Tag, time = 0.0)
 ```
 
 See also: [`queryall`](@ref), [`tag!`](@ref), [`W`](@ref), [`❓`](@ref)
@@ -176,10 +239,35 @@ $TYPEDSIGNATURES
 You are advised to actually use [`querydelete!`](@ref), not `query` when working with classical message buffers.
 """
 function query(mb::MessageBuffer, queryargs::Vararg{QueryTypes,N}) where {N}
-    for (depth, (src, tag)) in pairs(mb.buffer)
-        query_good(tag, queryargs...) && return (;depth, src, tag)
+    ids = _messagebuffer_query_ids(mb, first(queryargs))
+    @inbounds for id in ids
+        depth = mb.buffer_depth_by_id[id]
+        entry = mb.buffer[depth]
+        tag = entry.tag
+        query_good(tag, queryargs...) && return (;depth, src=entry.src, tag)
     end
     return nothing
+end
+
+function _messagebuffer_query_ids(mb::MessageBuffer, firstarg)
+    head = _query_index_head(firstarg)
+    return isnothing(head) ? mb.buffer_ids : get(mb.buffer_ids_by_head, head, EMPTY_TAG_ID_VECTOR)
+end
+
+function _messagebuffer_query_ids(mb::MessageBuffer, query::Tag)
+    head = _tag_index_head(query)
+    return isnothing(head) ? mb.buffer_ids : get(mb.buffer_ids_by_head, head, EMPTY_TAG_ID_VECTOR)
+end
+
+function _pop_messagebuffer_at!(mb::MessageBuffer, depth::Int)
+    entry = popat!(mb.buffer, depth)
+    id = popat!(mb.buffer_ids, depth)
+    delete!(mb.buffer_depth_by_id, id)
+    _unindex_messagebuffer_id!(mb, id, entry.tag)
+    @inbounds for i in depth:length(mb.buffer_ids)
+        mb.buffer_depth_by_id[mb.buffer_ids[i]] = i
+    end
+    return entry
 end
 
 for i in 1:10 # Vararg{Union{...}, N} does not specialize well, so we are explicitly making a method for each number of arguments
@@ -190,17 +278,18 @@ for i in 1:10 # Vararg{Union{...}, N} does not specialize well, so we are explic
     ) where {allB, filoB} # queryargs is so specifically typed in order to trigger the compiler heuristics for specialization, leading to very significant performance improvements
         ref = isa(reg, RegRef) ? reg : nothing
         reg = get_register(reg)
-        res = NamedTuple{(:slot, :id, :tag), Tuple{RegRef, Int128, Tag}}[]
-        l = length(reg.guids)
+        res = QueryOnRegResult[]
+        ids = _query_candidate_ids(reg, ref, $(args[1]))
+        l = length(ids)
         indices = filoB ? (l:-1:1) : (1:l)
         for i in indices
-            i = reg.guids[i]
-            tag = reg.tag_info[i].tag
+            i = ids[i]
+            (;tag, time) = reg.tag_info[i]
             slot = reg[reg.tag_info[i].slot]
             if _nothingor(ref, slot) && _nothingor(locked, islocked(slot)) && _nothingor(assigned, isassigned(slot))
                 good = query_good(tag, $(args...))
                 if good
-                    allB ? push!(res, (slot=slot, id=i, tag=tag)) : return (slot=slot, id=i, tag=tag)
+                    allB ? push!(res, (;slot, id=i, tag, time)) : return (;slot, id=i, tag, time)
                 end
             end
         end
@@ -294,7 +383,7 @@ julia> env = get_time_tracker(net);
 julia> @resumable function receive_tags(env)
            while true
                mb = messagebuffer(net, 2)
-               @yield wait(mb)
+               @yield onchange(mb)
                msg = querydelete!(mb, :second_tag, ❓, ❓)
                print("t=\$(now(env)): query returns ")
                if isnothing(msg)
@@ -323,9 +412,13 @@ t=1.0: query returns nothing
 t=3.0: query returns SymbolIntInt(:second_tag, 123, 456)::Tag received from node 3
 ```
 """
-function querydelete!(mb::MessageBuffer, args...)
-    r = query(mb, args...)
-    return isnothing(r) ? nothing : popat!(mb.buffer, r.depth)
+function querydelete!(mb::MessageBuffer, queryargs::Vararg{QueryTypes,N}) where {N}
+    ids = _messagebuffer_query_ids(mb, first(queryargs))
+    @inbounds for id in ids
+        depth = mb.buffer_depth_by_id[id]
+        query_good(mb.buffer[depth].tag, queryargs...) && return _pop_messagebuffer_at!(mb, depth)
+    end
+    return nothing
 end
 
 """
@@ -333,23 +426,27 @@ $TYPEDSIGNATURES
 
 A [`query`](@ref) for [`Register`](@ref) or a register slot (i.e. a [`RegRef`](@ref)) that also deletes the tag.
 
-```jldoctest; filter = r"id = (\\d*), "
+For register protocol code, this is safer than `query` followed by `untag!`.
+If the result will be used after an `@yield` or lock acquisition, re-query after
+the wait before deleting or acting on the tag.
+
+```jldoctest; filter = [r"id = (\\d*), ", r"slot = (\\d*)"]
 julia> reg = Register(3)
        tag!(reg[1], :tagA, 1, 2, 3)
        tag!(reg[2], :tagA, 10, 20, 30)
        tag!(reg[2], :tagB, 6, 7, 8);
 
 julia> queryall(reg, :tagA, ❓, ❓, ❓)
-2-element Vector{@NamedTuple{slot::RegRef, id::Int128, tag::Tag}}:
- (slot = Slot 2, id = 4, tag = SymbolIntIntInt(:tagA, 10, 20, 30)::Tag)
- (slot = Slot 1, id = 3, tag = SymbolIntIntInt(:tagA, 1, 2, 3)::Tag)
+2-element Vector{@NamedTuple{slot::RegRef, id::Int128, tag::Tag, time::Float64}}:
+ (slot = 767672459337976635.2, id = 19, tag = SymbolIntIntInt(:tagA, 10, 20, 30)::Tag, time = 0.0)
+ (slot = 767672459337976635.1, id = 18, tag = SymbolIntIntInt(:tagA, 1, 2, 3)::Tag, time = 0.0)
 
 julia> querydelete!(reg, :tagA, ❓, ❓, ❓)
-(slot = Slot 2, id = 4, tag = SymbolIntIntInt(:tagA, 10, 20, 30)::Tag)
+(slot = 767672459337976635.2, id = 19, tag = SymbolIntIntInt(:tagA, 10, 20, 30)::Tag, time = 0.0)
 
 julia> queryall(reg, :tagA, ❓, ❓, ❓)
-1-element Vector{@NamedTuple{slot::RegRef, id::Int128, tag::Tag}}:
- (slot = Slot 1, id = 3, tag = SymbolIntIntInt(:tagA, 1, 2, 3)::Tag)
+1-element Vector{@NamedTuple{slot::RegRef, id::Int128, tag::Tag, time::Float64}}:
+ (slot = 767672459337976635.1, id = 18, tag = SymbolIntIntInt(:tagA, 1, 2, 3)::Tag, time = 0.0)
 ```
 """
 function querydelete!(reg::RegOrRegRef, args...; kwa...)
@@ -363,27 +460,45 @@ tag!(tagcontainer, args...) = tag!(tagcontainer, Tag(args...))
 function _query(reg::RegOrRegRef, ::Val{allB}, ::Val{filoB}, query::Tag; locked::Union{Nothing,Bool}=nothing, assigned::Union{Nothing,Bool}=nothing) where {allB, filoB}
     ref = isa(reg, RegRef) ? reg : nothing
     reg = get_register(reg)
-    res = NamedTuple{(:slot, :id, :tag), Tuple{RegRef, Int128, Tag}}[]
-    l = length(reg.guids)
+    res = QueryOnRegResult[]
+    ids = _query_candidate_ids(reg, ref, query)
+    l = length(ids)
     indices = filoB ? (l:-1:1) : (1:l)
     for i in indices
-        i = reg.guids[i]
-        tag = reg.tag_info[i].tag
+        i = ids[i]
+        (;tag, time) = reg.tag_info[i]
         slot = reg[reg.tag_info[i].slot]
         if _nothingor(ref, slot) && _nothingor(locked, islocked(slot)) && _nothingor(assigned, isassigned(slot)) && tag==query
-            allB ? push!(res, (slot=slot, id=i, tag=tag)) : return (slot=slot, id=i, tag=tag)
+            allB ? push!(res, (;slot, id=i, tag, time)) : return (;slot, id=i, tag, time)
         end
     end
     allB ? res : nothing
 end
 function query(mb::MessageBuffer, query::Tag)
-    for (depth, (src, tag)) in pairs(mb.buffer)
-        tag==query && return (;depth, src, tag)
+    ids = _messagebuffer_query_ids(mb, query)
+    @inbounds for id in ids
+        depth = mb.buffer_depth_by_id[id]
+        entry = mb.buffer[depth]
+        entry.tag == query && return (;depth, src=entry.src, tag=entry.tag)
     end
     return nothing
 end
 
-"""Find an empty unlocked slot in a given [`Register`](@ref).
+function querydelete!(mb::MessageBuffer, query::Tag)
+    ids = _messagebuffer_query_ids(mb, query)
+    @inbounds for id in ids
+        depth = mb.buffer_depth_by_id[id]
+        mb.buffer[depth].tag == query && return _pop_messagebuffer_at!(mb, depth)
+    end
+    return nothing
+end
+
+alwaystrue(x) = true
+
+"""
+$TYPEDSIGNATURES
+
+Find an empty unlocked slot in a given [`Register`](@ref).
 
 ```jldoctest
 julia> reg = Register(3); initialize!(reg[1], X); lock(reg[2]);
@@ -397,20 +512,24 @@ julia> findfreeslot(reg) |> isnothing
 true
 ```
 """
-function findfreeslot(reg::Register; filter=identity::Union{Int,<:Function}, randomize=false, margin=0)
+function findfreeslot(reg::Register; chooseslot=alwaystrue::Union{Int,Function}, randomize=false, locked=false, margin=0)
     n_slots = length(reg.staterefs)
     n_freeslots = sum((!isassigned(reg[i]) for i in 1:n_slots))
     if n_freeslots < margin
         return nothing
     end
-    freeslots = [i for i in 1:n_slots if !islocked(reg[i]) && !isassigned(reg[i])]
+    if locked # locked slots can be used
+        freeslots = [i for i in 1:n_slots if !isassigned(reg[i])]
+    else
+        freeslots = [i for i in 1:n_slots if !islocked(reg[i]) && !isassigned(reg[i])]
+    end
     if isempty(freeslots)
         return nothing
     end
-    if filter isa Int
-        return filter in freeslots ? reg[filter] : nothing
+    if chooseslot isa Int
+        return chooseslot in freeslots ? reg[chooseslot] : nothing
     else
-        filtered_slots = filter(freeslots)
+        filtered_slots = filter(chooseslot, freeslots)
         if isempty(filtered_slots)
             return nothing
         end
@@ -435,7 +554,7 @@ end
 
 function isolderthan(slot::RegRef, age::Float64)
     if !isassigned(slot) throw(NotAssignedError("Slot must be assigned with a quantum state before checking coherence.", isolderthan)) end
-    id = query(slot, QuantumSavory.ProtocolZoo.EntanglementCounterpart, ❓, ❓).id
+    id = query(slot, QuantumSavory.ProtocolZoo.EntanglementCounterpart, ❓, ❓, ❓).id
     slot_time  = slot.reg.tag_info[id][3]
     return (now(get_time_tracker(slot))) - slot_time > age
 end

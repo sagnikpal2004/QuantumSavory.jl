@@ -84,12 +84,12 @@ function continue_singlerun!(n, fig, sim, sim_time, switch_protocol, client_unor
         run(sim, t)
         #ax.title = "t=$(t)"
         push!(sim_time[],t)
-        push!(backlog[], sum(switch_protocol.backlog)/(n-1)/(n-2)/2)
+        push!(backlog[], sum(switch_protocol._backlog)/(n-1)/(n-2)/2)
         for (i, consumer) in enumerate(consumers)
-            consumed[][i] = length(consumer.log)
+            consumed[][i] = length(consumer._log)
         end
         for (l,(i, j)) in enumerate(client_unordered_pairs)
-            backlog_perpair[][l] = switch_protocol.backlog[i-1,j-1]
+            backlog_perpair[][l] = switch_protocol._backlog[i-1,j-1]
         end
         notify.(tuple(observables...))
         autolimits!.(tuple(axes...))
@@ -102,17 +102,21 @@ landing = Bonito.App() do
 
     n, sim, net, switch_protocol, client_pairs, client_unordered_pairs, consumers, rates, rate_scale, sim_time, fig, observables, axes = prepare_singlerun()
 
-    running = Observable{Any}(false)
+    running = Observable{Union{Bool, Nothing}}(false)
     fig[3,1] = buttongrid = GridLayout(tellwidth = false)
     buttongrid[1,1] = b = Makie.Button(fig, label = @lift(isnothing($running) ? "Done" : $running ? "Running..." : "Run once"), height=30, tellwidth=false)
 
     on(b.clicks) do _
-        if !running[]
+        if running[] === false
             running[] = true
         end
     end
+    warmup = Bonito.Button("Warm up"; class="warmup", hidden=true)
+    Bonito.on(warmup.value) do _
+        running[] === false && (running[] = true)
+    end
     on(running) do r
-        if r
+        if r === true
             Threads.@spawn begin
                 continue_singlerun!(
                     n, fig, sim, sim_time, switch_protocol, client_unordered_pairs, consumers,
@@ -141,7 +145,7 @@ landing = Bonito.App() do
 
     [See and modify the code for this simulation on github.](https://github.com/QuantumSavory/QuantumSavory.jl/tree/master/examples/simpleswitch)
     """
-    return Bonito.DOM.div(Bonito.MarkdownCSS, Bonito.Styling, custom_css, content)
+    return Bonito.DOM.div(Bonito.MarkdownCSS, Bonito.Styling, custom_css, warmup, content)
 end;
 
 @info "app definition is complete"
@@ -150,7 +154,7 @@ end;
 # Serve the Makie app
 
 isdefined(Main, :server) && close(server);
-port = parse(Int, get(ENV, "QS_SIMPLESWITCH_PORT", "8888"))
+port = parse(Int, get(ENV, "QS_SIMPLESWITCH_PORT", "8893"))
 interface = get(ENV, "QS_SIMPLESWITCH_IP", "127.0.0.1")
 proxy_url = get(ENV, "QS_SIMPLESWITCH_PROXY", "")
 server = Bonito.Server(interface, port; proxy_url);
@@ -161,4 +165,6 @@ Bonito.route!(server, "/" => landing);
 
 @info "app server is running on http://$(interface):$(port) | proxy_url=`$(proxy_url)`"
 
-wait(server)
+if abspath(PROGRAM_FILE) == @__FILE__
+    wait(server)
+end
