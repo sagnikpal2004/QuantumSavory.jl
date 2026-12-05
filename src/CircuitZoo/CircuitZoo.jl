@@ -932,8 +932,8 @@ end
 inputqubits(circuit::PurifyDEJMPSNodeL) = 2
 
 function (circuit::PurifyDEJMPSNodeL)(purifiedL, sacrificedL)
-    apply!(purifiedL, RotXGate(π/2))
-    apply!(sacrificedL, RotXGate(π/2))
+    apply!(purifiedL, (I - im*X)/√2)
+    apply!(sacrificedL, (I - im*X)/√2)
 
     apply!((purifiedL, sacrificedL), CNOT)
 
@@ -970,8 +970,8 @@ end
 inputqubits(circuit::PurifyDEJMPSNodeR) = 2
 
 function (circuit::PurifyDEJMPSNodeR)(purifiedR, sacrificedR)
-    apply!(purifiedR, RotXGate(-π/2))
-    apply!(sacrificedR, RotXGate(-π/2))
+    apply!(purifiedR, (I + im*X)/√2)
+    apply!(sacrificedR, (I + im*X)/√2)
 
     apply!((purifiedR, sacrificedR), CNOT)
 
