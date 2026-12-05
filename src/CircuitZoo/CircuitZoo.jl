@@ -880,8 +880,9 @@ julia> a = Register(2)
        bell = (Z₁⊗Z₁+Z₂⊗Z₂)/√2
        initialize!((a[1], b[1]), bell)
        initialize!((a[2], b[2]), bell);
-       
+
 julia> PurifyDEJMPS()(a[1], b[1], a[2], b[2])
+true
 ```
 
 See also: [`PurifyDEJMPSNodeL`](@ref), [`PurifyDEJMPSNodeR`](@ref), [`Purify2to1`](@ref), [PhysRevLett.77.2818](@cite)
@@ -923,7 +924,8 @@ julia> a = Register(2)
        initialize!((a[1], b[1]), bell)
        initialize!((a[2], b[2]), bell);
 
-julia> PurifyDEJMPSNodeL()(a[1], a[2])
+julia> PurifyDEJMPSNodeL()(a[1], a[2]) == PurifyDEJMPSNodeR()(b[1], b[2])
+true
 ```
 """
 struct PurifyDEJMPSNodeL <: AbstractCircuit
@@ -961,7 +963,8 @@ julia> a = Register(2)
        initialize!((a[1], b[1]), bell)
        initialize!((a[2], b[2]), bell);
 
-julia> PurifyDEJMPSNodeR()(a[1], a[2])
+julia> PurifyDEJMPSNodeL()(a[1], a[2]) == PurifyDEJMPSNodeR()(b[1], b[2])
+true
 ```
 """
 struct PurifyDEJMPSNodeR <: AbstractCircuit
