@@ -6,7 +6,6 @@ using QuantumInterface
 
 using Random
 using CairoMakie
-include("./noisyops/CircuitZoo.jl")
 
 
 """Defines a node in the Quantum Network"""
@@ -91,7 +90,7 @@ mutable struct Network      # mutable due to curTime
         push!(nodes, Node(:Bob, p.q; p.T2))
         ent_list = Dict{RegRef, RegRef}()
 
-        swapcircuit = EntanglementSwap(p.ϵ_g, p.ξ, rng)
+        swapcircuit = EntanglementSwap()
         purifycircuit = PurifyDEJMPS()
 
         fig = Figure()
