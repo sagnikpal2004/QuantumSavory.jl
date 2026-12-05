@@ -1,6 +1,6 @@
 """Applies DEJMPS protocol on two-qubit pairs"""
 function purify!(N::Network, memL::RegRef, memR::RegRef, ancL::RegRef, ancR::RegRef)
-    success = DEJMPSProtocol(N.param.ϵ_g, N.param.ξ)(memL, memR, ancL, ancR)
+    success = N.purifycircuit(memL, memR, ancL, ancR)
 
     delete!(N.ent_list, ancL)
     delete!(N.ent_list, ancR)

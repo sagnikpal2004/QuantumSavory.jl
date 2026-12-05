@@ -1,4 +1,5 @@
 using QuantumSavory
+using QuantumSavory.CircuitZoo
 using QuantumOptics
 using QuantumSymbolics
 using QuantumInterface
@@ -76,7 +77,7 @@ mutable struct Network      # mutable due to curTime
     ent_list::Dict{RegRef, RegRef}
 
     swapcircuit::EntanglementSwap
-    purifycircuit::DEJMPSProtocol
+    purifycircuit::PurifyDEJMPS
 
     fig::Figure
     ax::Axis
@@ -91,7 +92,7 @@ mutable struct Network      # mutable due to curTime
         ent_list = Dict{RegRef, RegRef}()
 
         swapcircuit = EntanglementSwap(p.ϵ_g, p.ξ, rng)
-        purifycircuit = DEJMPSProtocol(p.ϵ_g, p.ξ)
+        purifycircuit = PurifyDEJMPS()
 
         fig = Figure()
         ax = Axis(fig[1, 1])
