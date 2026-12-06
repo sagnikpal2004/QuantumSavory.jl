@@ -60,7 +60,7 @@ end
         if length(pairs) < 2
             if isnothing(prot.retry_lock_time)
                 @debug "PurifierProt between $(prot.nodeA) and $(prot.nodeB)|round $(round): Failed to find enough entangled pairs \n between waiting for changes to tags..."
-                @yield onchange_tag(prot.net[prot.nodeA])
+                @yield onchange(prot.net[prot.nodeA], Tag) | onchange(prot.net[prot.nodeB], Tag)
             else
                 @debug "PurifierProt between $(prot.nodeA) and $(prot.nodeB)|round $(round): Failed to find enough entangled pairs \n waiting a fixed amount of time..."
                 @yield timeout(prot.sim, prot.retry_lock_time)

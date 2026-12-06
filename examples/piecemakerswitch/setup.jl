@@ -47,7 +47,7 @@ the measurement outcome is `-1`) to correct the client's qubit state.
 """
 @resumable function EntanglementCorrector(sim, net::RegisterNet, node::Int)
     while true
-        @yield onchange_tag(net[node][1])
+        @yield onchange(net[node][1], Tag)
         msg = querydelete!(net[node][1], :updateX, ❓)
         if !isnothing(msg)
             value = msg[3][2]
@@ -212,7 +212,7 @@ The piecemaker protocol generates multipartite entanglement by:
             # Look for EntanglementCounterpart changed on switch
             counter = 0
             while counter < n # until all clients are entangled
-                @yield onchange_tag(net[1])
+                @yield onchange(net[1], Tag)
                 if counter == 0
                     # Initialize "piecemaker" qubit in |+> state when first qubit arrived
                     initialize!(net[1][n+1], X1, time = now(sim))
