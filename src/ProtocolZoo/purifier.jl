@@ -2,8 +2,17 @@
 $TYPEDEF
 
 A protocol that purifies entanglement between two nodes.
-Whenever a pair of entanglement pairs is available, the protocol locks them
-and applies the purification circuit.
+Whenever two entangled pairs between `nodeA` and `nodeB` are available, the protocol locks them,
+applies the per-node purification circuits `circuitA` (at `nodeA`) and `circuitB` (at `nodeB`),
+and compares their measurement results.
+
+The purification is speculative: the kept pair is released immediately and may be used
+(e.g. swapped) before the nodes learn the outcome. On failure, each node sends an
+[`EntanglementDelete`](@ref) message to the other over the classical channel, so the
+outcome arrives after the classical delay of the link. The [`EntanglementTracker`](@ref)
+on the receiving node then discards its half of the pair, or forwards the deletion
+to wherever that half has been swapped. An `EntanglementTracker` must therefore be running
+on both nodes.
 
 $TYPEDFIELDS
 """
@@ -26,8 +35,10 @@ $TYPEDFIELDS
     rounds::Int = -1
     """whether the protocol should find the first available purifyable slots or check for slots randomly from the purifyable slots"""
     randomize::Bool = false
-    """the 2-to-1 purification circuit to apply. Defaults to `Purify2to1()`"""
-    circuit::AbstractCircuit = Purify2to1()
+    """the per-node purification circuit applied at `nodeA`"""
+    circuitA::AbstractCircuit = Purify2to1Node()
+    """the per-node purification circuit applied at `nodeB`"""
+    circuitB::AbstractCircuit = Purify2to1Node()
 end
 
 function PurifierProt(sim::Simulation, net::RegisterNet, nodeA::Int, nodeB::Int; kwargs...)
@@ -37,8 +48,8 @@ end
 @resumable function (prot::PurifierProt)()
     round = 1
     while prot.rounds == -1 || round <= prot.rounds
-        pairs = queryall(prot.net[prot.nodeA], EntanglementCounterpart, prot.nodeB, ❓, ❓; filo=false)
-        if length(pairs) < 2    # TODO: should be parametrized to match the circuit requirements
+        pairs = queryall(prot.net[prot.nodeA], EntanglementCounterpart, prot.nodeB, ❓, ❓; locked=false, assigned=true, filo=false)
+        if length(pairs) < 2
             if isnothing(prot.retry_lock_time)
                 @debug "PurifierProt between $(prot.nodeA) and $(prot.nodeB)|round $(round): Failed to find enough entangled pairs \n between waiting for changes to tags..."
                 @yield onchange_tag(prot.net[prot.nodeA])
@@ -50,30 +61,45 @@ end
         end
 
         prot.randomize && (pairs = pairs[randperm(length(pairs))])
-        (q1L, q1R, id1) = pairs[1].slot, prot.net[prot.nodeB][pairs[1].tag[3]], pairs[1].id
-        (q2L, q2R, id2) = pairs[2].slot, prot.net[prot.nodeB][pairs[2].tag[3]], pairs[2].id
+        keptA, sacA = pairs[1].slot, pairs[2].slot
+        keptB, sacB = prot.net[prot.nodeB][pairs[1].tag[3]], prot.net[prot.nodeB][pairs[2].tag[3]]
+        keptid, sacid = pairs[1].tag[4], pairs[2].tag[4]
 
-        @yield lock(q1L) & lock(q1R) & lock(q2L) & lock(q2R)
+        @yield lock(keptA) & lock(keptB) & lock(sacA) & lock(sacB)
 
         @yield timeout(prot.sim, prot.local_busy_time_pre)
-        uptotime!((q1L, q1R, q2L, q2R), now(prot.sim))
+        uptotime!((keptA, keptB, sacA, sacB), now(prot.sim))
 
-        success = prot.circuit(q1L, q1R, q2L, q2R)
-        untag!(q2L, id2)
-        untag!(q2R, query(prot.net[prot.nodeB], EntanglementCounterpart, prot.nodeA, q2L.idx, ❓).id)
+        # Each node applies its half of the circuit and measures its sacrificed qubit
+        measA = prot.circuitA(keptA, sacA)
+        measB = prot.circuitB(keptB, sacB)
+        success = measA == measB
+
+        # The sacrificed pair is measured locally, so both nodes drop it right away
+        untag!(sacA, pairs[2].id)
+        untag!(sacB, query(sacB, EntanglementCounterpart, prot.nodeA, sacA.idx, sacid).id)
+
         if success
             @debug "PurifierProt between $(prot.nodeA) and $(prot.nodeB)|round $(round): Successfully purified entangled pair"
         else
-            @debug "PurifierProt between $(prot.nodeA) and $(prot.nodeB)|round $(round): Failed to purify entangled pair \n Discarding entangled pair"
-            untag!(q1L, id1)
-            untag!(q1R, qkuery(prot.net[prot.nodeB], EntanglementCounterpart, prot.nodeA, q1L.idx, ❓).id)
+            # Each node only learns of the failure once the other's measurement arrives,
+            # so the kept pair stays usable until the deletion messages are delivered.
+            @debug "PurifierProt between $(prot.nodeA) and $(prot.nodeB)|round $(round): Failed to purify entangled pair \n Sending deletion messages"
+            msgAB = Tag(EntanglementDelete, keptid, prot.nodeA, keptA.idx, prot.nodeB, keptB.idx)
+            msgBA = Tag(EntanglementDelete, keptid, prot.nodeB, keptB.idx, prot.nodeA, keptA.idx)
+            # Like `CutoffProt`, leave a deletion marker on each kept slot, so that the
+            # `EntanglementTracker` can recognize later updates for this pair (e.g. from a swap) as stale.
+            tag!(keptA, msgAB)
+            tag!(keptB, msgBA)
+            put!(channel(prot.net, prot.nodeA=>prot.nodeB; permit_forward=true), msgAB)
+            put!(channel(prot.net, prot.nodeB=>prot.nodeA; permit_forward=true), msgBA)
         end
         @yield timeout(prot.sim, prot.local_busy_time_post)
 
-        unlock(q1L)
-        unlock(q1R)
-        unlock(q2L)
-        unlock(q2R)
+        unlock(keptA)
+        unlock(keptB)
+        unlock(sacA)
+        unlock(sacB)
 
         round += 1
     end

@@ -4,7 +4,7 @@ using QuantumSavory
 import QuantumSavory: get_time_tracker, Tag, isolderthan, onchange, QueryOnRegResult
 import QuantumSavory: _message_type
 using QuantumSavory: Wildcard, alwaystrue, compactstr, @domain
-using QuantumSavory.CircuitZoo: EntanglementSwap, LocalEntanglementSwap, AbstractCircuit, Purify2to1
+using QuantumSavory.CircuitZoo: EntanglementSwap, LocalEntanglementSwap, AbstractCircuit, Purify2to1Node
 
 using DocStringExtensions
 
