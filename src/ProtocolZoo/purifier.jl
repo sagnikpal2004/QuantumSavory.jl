@@ -16,7 +16,7 @@ on both nodes.
 
 $TYPEDFIELDS
 """
-@kwdef struct PurifierProt{LT} <: AbstractProtocol
+@kwdef struct PurifierProt <: AbstractProtocol
     """time-and-schedule-tracking instance from `ConcurrentSim`"""
     sim::Simulation
     """a network graph of registers"""
@@ -30,7 +30,7 @@ $TYPEDFIELDS
     """fixed "busy time" duration immediately after purification"""
     local_busy_time_post::Float64 = 0.0
     """how long to wait before retrying to lock qubits if no qubits are available (`nothing` for queuing up)"""
-    retry_lock_time::LT = 0.1
+    retry_lock_time::Union{Float64,Nothing} = 0.1
     """how many rounds of this protocol to run (`-1` for infinite)"""
     rounds::Int = -1
     """whether the protocol should find the first available purifyable slots or check for slots randomly from the purifyable slots"""
@@ -39,6 +39,14 @@ $TYPEDFIELDS
     circuitA::AbstractCircuit = Purify2to1Node()
     """the per-node purification circuit applied at `nodeB`"""
     circuitB::AbstractCircuit = Purify2to1Node()
+
+    function PurifierProt(sim, net, nodeA, nodeB, local_busy_time_pre, local_busy_time_post, retry_lock_time, rounds, randomize, circuitA, circuitB)
+        @domain local_busy_time_pre ≥ 0
+        @domain local_busy_time_post ≥ 0
+        @domain isnothing(retry_lock_time) || retry_lock_time > 0
+        @domain rounds == -1 || rounds ≥ 0
+        return new(sim, net, nodeA, nodeB, local_busy_time_pre, local_busy_time_post, retry_lock_time, rounds, randomize, circuitA, circuitB)
+    end
 end
 
 function PurifierProt(sim::Simulation, net::RegisterNet, nodeA::Int, nodeB::Int; kwargs...)
