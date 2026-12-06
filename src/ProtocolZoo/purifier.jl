@@ -33,19 +33,17 @@ $TYPEDFIELDS
     retry_lock_time::Union{Float64,Nothing} = 0.1
     """how many rounds of this protocol to run (`-1` for infinite)"""
     rounds::Int = -1
-    """whether the protocol should find the first available purifyable slots or check for slots randomly from the purifyable slots"""
-    randomize::Bool = false
     """the per-node purification circuit applied at `nodeA`"""
     circuitA::AbstractCircuit = Purify2to1Node()
     """the per-node purification circuit applied at `nodeB`"""
     circuitB::AbstractCircuit = Purify2to1Node()
 
-    function PurifierProt(sim, net, nodeA, nodeB, local_busy_time_pre, local_busy_time_post, retry_lock_time, rounds, randomize, circuitA, circuitB)
+    function PurifierProt(sim, net, nodeA, nodeB, local_busy_time_pre, local_busy_time_post, retry_lock_time, rounds, circuitA, circuitB)
         @domain local_busy_time_pre ≥ 0
         @domain local_busy_time_post ≥ 0
         @domain isnothing(retry_lock_time) || retry_lock_time > 0
         @domain rounds == -1 || rounds ≥ 0
-        return new(sim, net, nodeA, nodeB, local_busy_time_pre, local_busy_time_post, retry_lock_time, rounds, randomize, circuitA, circuitB)
+        return new(sim, net, nodeA, nodeB, local_busy_time_pre, local_busy_time_post, retry_lock_time, rounds, circuitA, circuitB)
     end
 end
 
@@ -68,7 +66,6 @@ end
             continue
         end
 
-        prot.randomize && (pairs = pairs[randperm(length(pairs))])
         keptA, sacA = pairs[1].slot, pairs[2].slot
         keptB, sacB = prot.net[prot.nodeB][pairs[1].tag[3]], prot.net[prot.nodeB][pairs[2].tag[3]]
         keptid, sacid = pairs[1].tag[4], pairs[2].tag[4]
