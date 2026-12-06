@@ -26,8 +26,8 @@ $TYPEDFIELDS
     rounds::Int = -1
     """whether the protocol should find the first available purifyable slots or check for slots randomly from the purifyable slots"""
     randomize::Bool = false
-    # """The purification circuit to use. Defaults to `PurifyDEJMPS`."""
-    # circuit::AbstractCircuit = PurifyDEJMPS()
+    """the 2-to-1 purification circuit to apply. Defaults to `Purify2to1()`"""
+    circuit::AbstractCircuit = Purify2to1()
 end
 
 function PurifierProt(sim::Simulation, net::RegisterNet, nodeA::Int, nodeB::Int; kwargs...)
@@ -35,9 +35,9 @@ function PurifierProt(sim::Simulation, net::RegisterNet, nodeA::Int, nodeB::Int;
 end
 
 @resumable function (prot::PurifierProt)()
-    rounds = prot.rounds
-    while rounds != 0
-        pairs = queryall(prot.net[prot.nodeA], EntanglementCounterpart, prot.nodeB, W; filo=false)
+    round = 1
+    while prot.rounds == -1 || round <= prot.rounds
+        pairs = queryall(prot.net[prot.nodeA], EntanglementCounterpart, prot.nodeB, ❓, ❓; filo=false)
         if length(pairs) < 2    # TODO: should be parametrized to match the circuit requirements
             if isnothing(prot.retry_lock_time)
                 @debug "PurifierProt between $(prot.nodeA) and $(prot.nodeB)|round $(round): Failed to find enough entangled pairs \n between waiting for changes to tags..."
@@ -58,15 +58,15 @@ end
         @yield timeout(prot.sim, prot.local_busy_time_pre)
         uptotime!((q1L, q1R, q2L, q2R), now(prot.sim))
 
-        success = PurifyDEJMPS()(q1L, q1R, q2L, q2R)
+        success = prot.circuit(q1L, q1R, q2L, q2R)
         untag!(q2L, id2)
-        untag!(q2R, query(prot.net[prot.nodeB], EntanglementCounterpart, prot.nodeA, q2L.idx).id)
+        untag!(q2R, query(prot.net[prot.nodeB], EntanglementCounterpart, prot.nodeA, q2L.idx, ❓).id)
         if success
             @debug "PurifierProt between $(prot.nodeA) and $(prot.nodeB)|round $(round): Successfully purified entangled pair"
         else
             @debug "PurifierProt between $(prot.nodeA) and $(prot.nodeB)|round $(round): Failed to purify entangled pair \n Discarding entangled pair"
             untag!(q1L, id1)
-            untag!(q1R, query(prot.net[prot.nodeB], EntanglementCounterpart, prot.nodeA, q1L.idx).id)
+            untag!(q1R, qkuery(prot.net[prot.nodeB], EntanglementCounterpart, prot.nodeA, q1L.idx, ❓).id)
         end
         @yield timeout(prot.sim, prot.local_busy_time_post)
 
@@ -75,6 +75,6 @@ end
         unlock(q2L)
         unlock(q2R)
 
-        rounds -= 1
+        round += 1
     end
 end
