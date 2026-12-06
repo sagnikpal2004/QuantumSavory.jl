@@ -4,7 +4,7 @@ using QuantumSavory
 import QuantumSavory: get_time_tracker, Tag, isolderthan, onchange, QueryOnRegResult
 import QuantumSavory: _message_type
 using QuantumSavory: Wildcard, alwaystrue, compactstr, @domain
-using QuantumSavory.CircuitZoo: EntanglementSwap, LocalEntanglementSwap
+using QuantumSavory.CircuitZoo: EntanglementSwap, LocalEntanglementSwap, AbstractCircuit, Purify2to1
 
 using DocStringExtensions
 
@@ -18,7 +18,7 @@ using PrettyTables: PrettyTables, pretty_table
 
 export
     # protocols
-    EntanglerProt, SwapperProt, EntanglementTracker, EntanglementConsumer, CutoffProt,
+    EntanglerProt, SwapperProt, EntanglementTracker, EntanglementConsumer, CutoffProt, PurifierProt,
     protocol_log_context,
     # tags
     EntanglementCounterpart, EntanglementHistory, EntanglementUpdateX, EntanglementUpdateZ,
@@ -905,6 +905,7 @@ end
 
 include("cutoff.jl")
 include("swapping.jl")
+include("purifier.jl")
 include("switches.jl")
 using .Switches
 include("qtcp.jl")
@@ -917,6 +918,7 @@ _protocol_nodes(prot::SwapperProt) = (prot.node,)
 _protocol_nodes(prot::CutoffProt) = (prot.node,)
 _protocol_nodes(prot::EntanglerProt) = (prot.nodeA, prot.nodeB)
 _protocol_nodes(prot::EntanglementConsumer) = (prot.nodeA, prot.nodeB)
+_protocol_nodes(prot::PurifierProt) = (prot.nodeA, prot.nodeB)
 
 _protocol_nodes(prot::Switches.SimpleSwitchDiscreteProt) =
     (prot.switchnode, Tuple(prot.clientnodes)...)
